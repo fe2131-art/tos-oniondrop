@@ -1,0 +1,378 @@
+# ============================================================
+# OnionDrop 0.2.0 for TOS 7 (#1142)
+# - Upstream: https://github.com/dennysubke/oniondrop
+#   (GPL-3.0; LICENSE at the v0.2.0 tag: 35,149 B, sha256
+#   3972dc9744f6499f0f9b2dbf76696f2ae7ad8af9b23dde66d6af86c9dfb36986,
+#   the canonical GPLv3 text. No carve-out, no commercial
+#   licence. gh API also says GPL-3.0. Repo is public,
+#   archived: false, 5 stars, last push 2026-10-08. Upstream is
+#   small (Hub tags 0.1.0/0.2.0 only; image last updated
+#   2026-07-29); GitHub has v1.0.0-v1.0.2 tags but they are
+#   Android releases (F-Droid) and the Docker/web component is
+#   unchanged since v0.2.0 (64 files changed, all Android /
+#   fastlane / fdroid; main == v1.0.2). Maturity is low but
+#   the app is feature-complete; recorded as a reservation,
+#   not a gate failure. See
+#   research/terramaster-apps-1142.md section 2.)
+# - Image: dennysubke/oniondrop:0.2.0 on Docker Hub.
+#   Measured via the Hub + registry APIs on 2026-12-31:
+#   amd64 86,588,088 B
+#   sha256:48c06c3e85612d7d9c503f50ed1f239d19c6e32f1b5d292d992284244b4d4e83,
+#   arm64 84,530,225 B
+#   sha256:287569d714bd65904e09d70e0fc7377a82dd9a0e50111f2b1648f6c30c1731fd;
+#   manifest index sha256:9b58a7c56fb116f7617f81ea90251e4afa833e14d650997e9de00ca9746253d8.
+#   The version tag 0.2.0 is pinned; it is the semver max
+#   pinned tag (Hub has only 2 tags: 0.1.0, 0.2.0).
+#   No DRIFT vs the pool (20261231jh section 1). The image
+#   config (both arches) says User none (= root default),
+#   WorkingDir "/app", Entrypoint ["/usr/bin/tini", "--",
+#   "/usr/local/bin/oniondrop-entrypoint"], Cmd none,
+#   ExposedPorts 8080/tcp only, Volumes /data, Healthcheck
+#   python urllib GET http://127.0.0.1:8080/api/health
+#   (interval 30s, timeout 5s, start-period 25s, retries 5),
+#   Env ONIONDROP_DATA_DIR=/data, ONIONDROP_HOST=0.0.0.0,
+#   ONIONDROP_PORT=8080, ONIONDROP_AUTH_MODE=setup,
+#   ONIONDROP_DEFAULT_LANGUAGE=en, ONIONSHARE_VERSION=2.6.4,
+#   HOME=/data/home. History shows no privileged / host
+#   network / docker.sock / device. The image was built
+#   2026-07-29 from the v0.2.0 tag; the v0.2.0 Dockerfile
+#   (python:3.12-slim-bookworm, OnionShare CLI 2.6.4, tor,
+#   gosu, tini, EXPOSE 8080, VOLUME /data) matches the
+#   image config exactly.
+# - License: GPL-3.0 (AppSpec license_name).
+# - Single container, ONE published port: Web UI on 8080
+#   inside, 19767 on the NAS (this verification's corrected
+#   allocation; see the port note below). The x-app-meta web
+#   port is 19767, the review entry. Tor onion services
+#   connect OUT to the Tor network, so they need no
+#   published port -- the same shape as Deluge #1013, whose
+#   inbound peer port is not published either.
+# - Tor is self-contained, not an external service: the
+#   image bundles tor + OnionShare CLI 2.6.4 and spawns an
+#   onion service per inbox in-process (onionshare-cli
+#   --persistent); no separate Tor service, no account, no
+#   API key, no central server. The "network" is the
+#   decentralized Tor network, the same shape as Deluge
+#   (BitTorrent tracker/DHT/peers are its core function,
+#   listed) and IPFS kubo (swarm/Bitswap/libp2p are its core
+#   function) and holesail-switchboard #1141 (holesail /
+#   Hyperswarm DHT). It is NOT the C pattern of
+#   ipfs-podcasting (IPFSPodcasting.net), iris-drive (Nostr
+#   relays + FIPS services) or kollider (Lightning trading
+#   counterparties), which all depend on a specific external
+#   service. With zero configuration the dashboard serves;
+#   inboxes are created by the user with keys they supply.
+#   See research/terramaster-apps-1142.md section 3.
+# - Non-root: the image runs as root by default (no USER in
+#   the Dockerfile) but ships an oniondrop user (uid 1000)
+#   and owns /data and /app to it at build time. This
+#   package makes it explicit with user "1000:1000"
+#   (numeric uid; no passwd entry is needed). No
+#   root_exemption is needed: root is avoided, so V1 does
+#   not apply. cap_add is not needed (8080 is an
+#   unprivileged port). HOME is set by the wrapper to
+#   $EFF_DATA_DIR/home (the Dockerfile's HOME=/data/home,
+#   redirected to the live dir on D18).
+# - entrypoint.sh: set -eu, PUID/PGID default 1000. The
+#   chown/chmod (F4) and set -e + root operations (F2) live
+#   ONLY in the root branch (groupmod/usermod, mkdir -p the
+#   /data subdirs, chown -R, exec gosu PUID:PGID python -m
+#   oniondrop). As uid 1000 the branch is skipped and the
+#   script execs python -m oniondrop directly, so the F4/F2
+#   flags (flag_score 3, below the block threshold 4) do not
+#   hinder a non-root boot. The wrapper below only adds the
+#   /data probe, the admin seeding and the D18 fallback, then
+#   execs the stock entrypoint (tini -- oniondrop-entrypoint).
+# - No default password: upstream ships ONIONDROP_AUTH_MODE
+#   =setup, so the first boot opens a setup wizard and the
+#   protected APIs answer 428 setup_required until an admin
+#   is configured. The wrapper therefore generates a random
+#   24-hex admin password on first start, stores it in the
+#   data folder (.admin-password, mode 600) and pre-seeds
+#   settings.json with its scrypt hash (computed with the
+#   upstream oniondrop.settings.generate_password_hash
+#   function itself, loaded by file path so the package
+#   __init__ is never imported: scrypt n=16384, r=8, p=1,
+#   dklen=32, format scrypt$16384$8$1$salt$digest) plus a
+#   persistent session_secret, so the dashboard is
+#   authenticated from the first boot. If settings.json is
+#   already configured, the wrapper does NOT invent a
+#   password (it would not match the existing account) and
+#   logs a WARNING instead (d9 #1140 pattern). If
+#   settings.json exists but cannot be READ (e.g. root-owned
+#   600 in an otherwise writable /data), the wrapper leaves
+#   it alone with a WARNING and lets the app present its
+#   setup wizard; it never deletes or replaces a file it
+#   could not read. The .lang tells the user where to find
+#   the password and to change it right after first login.
+# - ONIONDROP_MOCK is a development-only simulation mode
+#   (drives the UI without Tor). It is NOT set here: using
+#   it in a submitted package would fake the Tor function.
+# - D18 fallback (live dir): if the TOS review lab creates
+#   appdata root-owned, uid 1000 cannot write /data and the
+#   server dies in SettingsManager / OnionDropManager mkdir.
+#   The wrapper therefore touch-probes /data and, when it
+#   is not writable, redirects ONIONDROP_DATA_DIR to a live
+#   dir under /tmp (/tmp/oniondrop-live/data), importing
+#   only the readable settings.json, state.json,
+#   checksums.json, .admin-password and services/*.json
+#   first (cp + chmod 600 each, then chmod -R u+w to defeat
+#   the cp -a trap). Received files (inboxes/) are NOT bulk
+#   copied. On a normal install /data is writable and the
+#   fallback never fires. There is NO fail-closed case: the
+#   password hash, the password record and the session
+#   secret all live in the data dir itself, so even a full
+#   D18 starts on a live dir (with a WARNING and no
+#   persistence). This design differs from the Tile38 -2 /
+#   Pluton -2 / GOFF -3 live-dir fallbacks (settings +
+#   state + service configs only, no bulk copy), but it is
+#   still Phase C's decision point in the boot check: if the
+#   fallback itself breaks startup, redesign before
+#   submitting -- the same implementation is NOT reused
+#   unverified (Tile38/Pluton/GOFF lesson).
+# - Volumes: one mount, /data, under the TOS appdata tree.
+#   It holds settings.json (600), state.json,
+#   checksums.json (600), services/*.json (600, onion
+#   identities), inboxes/ (received files), logs/, home/,
+#   tmp/ and .admin-password (600).
+# - No telemetry, no update check, no analytics: web.py,
+#   manager.py, settings.py, store.py and preview.py contain
+#   no fetch/axios/http-client/requests/urllib calls and no
+#   version check (the only "http" hits are the CSP and the
+#   health endpoint); index.html and app.js contain no
+#   external URLs; the CSP is default-src 'self'. The only
+#   outbound traffic is the Tor traffic the user creates by
+#   starting an inbox. `tor --version` is a local subprocess
+#   call, not network traffic.
+# - Healthcheck: the image ships one (python urllib GET
+#   /api/health). The compose repeats the SAME probe because
+#   verify requires a healthcheck: key in the compose (F2/F7
+#   gate); the image healthcheck alone does not satisfy it.
+#   GET /api/health needs no auth and no DB check. NOT a
+#   --version probe. start_period 25s covers first start
+#   (JSON file creation only; no migrations); the boot check
+#   measures the real time to healthy and 25s is adjusted
+#   here if it proves wrong. The probe hardcodes port 8080:
+#   the package port is always 8080 (the ONIONDROP_TEST_PORT
+#   override is harness-only; Phase G runs the equivalent
+#   probe against the test port manually).
+# - Upload limit is 2 MB (upstream MAX_CONTENT_LENGTH).
+#   The .lang says so; the package does not change it.
+# - read_only is NOT set (not a TOS package requirement;
+#   the app writes its state to /data by design).
+# - stop_grace_period 30s (Umbrel and the upstream compose
+#   use 30s. The boot check measures the real shutdown time
+#   and 30s is raised here if it proves too short).
+# - Test-port override (harness only): ONIONDROP_TEST_PORT
+#   defaults to 8080. The boot check sets it to a test port
+#   (19096). The package itself never sets it. The override
+#   works by exporting ONIONDROP_PORT (__main__.py reads
+#   ONIONDROP_PORT, default 8080); ONIONDROP_HOST stays
+#   0.0.0.0. The healthcheck probes 8080 fixed; the boot
+#   check Phase G runs the equivalent python urllib probe
+#   against the test port instead.
+# - Ports note (allocation -- READ FIRST): the coordinator
+#   assigned host port 19757 to this app (pool 20261231jh,
+#   total ba), but #1141 holesail-switchboard's PUBLISHED
+#   compose already maps host 19757:3161 through 19766:3170
+#   (ten client-tunnel mappings), so 19757 would collide on
+#   one NAS (verify only checks web-port uniqueness and
+#   cannot see the extra mappings). This package therefore
+#   uses host port 19767, verified free in research/src/
+#   AppSpec (the only hits are a SHA fragment and a
+#   discarded ClipCascade assignment). The coordinator must
+#   confirm the 19767 allocation before submission; do NOT
+#   change this back to 19757. See
+#   research/terramaster-apps-1142.md section 9.
+# ============================================================
+version: "3.8"
+
+services:
+  __APP_ID__:
+    image: dennysubke/oniondrop:0.2.0
+    container_name: __APP_ID__
+    restart: unless-stopped
+    stop_grace_period: 30s
+    user: "1000:1000"
+    environment:
+      - TZ=UTC
+      - ONIONDROP_HOST=0.0.0.0
+      - ONIONDROP_PORT=8080
+      - ONIONDROP_AUTH_MODE=setup
+      - ONIONDROP_DEFAULT_LANGUAGE=en
+      - ONIONDROP_DATA_DIR=/data
+    volumes:
+      - /Volume1/DockerAppData/__APP_ID__/data:/data
+    ports:
+      - "19767:8080"
+    # Wrapper entrypoint (sh -c: the image is Debian slim, so
+    # /bin/sh (dash) exists; tini and python3 are in the image).
+    # It (1) touch-probes writability of /data, (2) redirects
+    # an unwritable /data to a live dir under /tmp with
+    # ONIONDROP_DATA_DIR, importing only the readable
+    # settings.json, state.json, checksums.json,
+    # .admin-password and services/*.json first, (3) generates
+    # a random 24-hex admin password on first start and stores
+    # it in the effective data dir (.admin-password, mode 600),
+    # pre-seeding settings.json with its scrypt hash computed
+    # by the upstream oniondrop.settings.generate_password_hash
+    # function (loaded by file path; the package __init__ is
+    # never imported) plus a persistent session_secret, and
+    # refusing to invent one when settings.json is already
+    # configured or cannot be read, (4) exports ONIONDROP_PORT
+    # with the harness test port when ONIONDROP_TEST_PORT is
+    # set (default 8080; the package itself never sets it),
+    # (5) records the effective paths in /tmp/oniondrop-dirs
+    # for diagnostics, and (6) then execs the stock entrypoint
+    # (/usr/bin/tini -- /usr/local/bin/oniondrop-entrypoint),
+    # which as uid 1000 skips its root branch and execs
+    # python -m oniondrop. No sed is used in the wrapper (the
+    # YAML double-quoted-scalar sed `a\` trap of 2026-12-27
+    # cannot fire). The seeding uses a multi-line python3 -c
+    # script (single-quoted, double quotes inside); it stays
+    # inside the WRAPPER markers, so the boot check extracts
+    # it verbatim like the rest.
+    entrypoint:
+      - /bin/sh
+      - -c
+      - |
+        # WRAPPER-BEGIN
+        set -eu
+        export TZ=UTC
+        WEB_PORT="${ONIONDROP_TEST_PORT:-8080}"
+        export ONIONDROP_PORT="$WEB_PORT"
+        export ONIONDROP_HOST="0.0.0.0"
+        DATA_DIR="/data"
+        LIVE_BASE="/tmp/oniondrop-live"
+        probe() {
+          if touch "$1/.oniondrop-write-probe" 2>/dev/null; then
+            rm -f "$1/.oniondrop-write-probe"
+            return 0
+          else
+            return 1
+          fi
+        }
+        EFF_DATA_DIR="$DATA_DIR"
+        if probe "$DATA_DIR"; then
+          :
+        else
+          echo "[oniondrop-wrapper] WARNING: /data is not writable (TOS appdata root-owned?); using live dir /tmp/oniondrop-live/data -- data stored there will NOT survive a container recreation" >&2
+          mkdir -p "$LIVE_BASE/data"
+          for f in settings.json state.json checksums.json .admin-password; do
+            if [ -f "$DATA_DIR/$f" ] && [ -r "$DATA_DIR/$f" ]; then
+              cp "$DATA_DIR/$f" "$LIVE_BASE/data/$f" 2>/dev/null && chmod 600 "$LIVE_BASE/data/$f" || echo "[oniondrop-wrapper] WARNING: could not import $f" >&2
+            fi
+          done
+          if [ -d "$DATA_DIR/services" ]; then
+            mkdir -p "$LIVE_BASE/data/services"
+            for f in "$DATA_DIR"/services/*.json; do
+              if [ -f "$f" ] && [ -r "$f" ]; then
+                cp "$f" "$LIVE_BASE/data/services/" 2>/dev/null && chmod 600 "$LIVE_BASE/data/services/$(basename "$f")" || echo "[oniondrop-wrapper] WARNING: could not import services/$(basename "$f")" >&2
+              fi
+            done
+          fi
+          chmod -R u+w "$LIVE_BASE/data" 2>/dev/null
+          EFF_DATA_DIR="$LIVE_BASE/data"
+        fi
+        export ONIONDROP_DATA_DIR="$EFF_DATA_DIR"
+        export HOME="$EFF_DATA_DIR/home"
+        export OD_DATA_DIR="$EFF_DATA_DIR"
+        python3 -c '
+        import importlib.util, json, os, secrets, sys, time
+        spec = importlib.util.spec_from_file_location("od_settings", "/app/oniondrop/settings.py")
+        mod = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(mod)
+        generate_password_hash = mod.generate_password_hash
+        data_dir = os.environ["OD_DATA_DIR"]
+        pw_file = os.path.join(data_dir, ".admin-password")
+        settings_path = os.path.join(data_dir, "settings.json")
+        settings = None
+        if os.path.exists(settings_path):
+            try:
+                with open(settings_path, encoding="utf-8") as fh:
+                    settings = json.load(fh)
+                if not isinstance(settings, dict):
+                    raise ValueError("settings.json is not an object")
+            except (OSError, PermissionError) as exc:
+                print("[oniondrop-wrapper] WARNING: settings.json exists but cannot be read (%s); leaving it alone (the app will show its setup wizard)" % exc, file=sys.stderr)
+                sys.exit(0)
+            except (ValueError, json.JSONDecodeError) as exc:
+                stamp = str(int(time.time()))
+                try:
+                    os.replace(settings_path, settings_path + ".corrupt-" + stamp)
+                except OSError:
+                    pass
+                print("[oniondrop-wrapper] WARNING: settings.json is unreadable (%s); backed it up and starting fresh" % exc, file=sys.stderr)
+                settings = None
+        if settings is not None and settings.get("configured"):
+            if not os.path.exists(pw_file):
+                print("[oniondrop-wrapper] WARNING: settings.json is already configured but no .admin-password record was found; not inventing a password (the existing account keeps its password -- set a new one from the dashboard Settings)", file=sys.stderr)
+            sys.exit(0)
+        pw = ""
+        try:
+            with open(pw_file, encoding="utf-8") as fh:
+                pw = fh.read().strip()
+        except OSError:
+            pass
+        if not pw:
+            pw = secrets.token_hex(12)
+            with open(pw_file, "w", encoding="utf-8") as fh:
+                fh.write(pw)
+            os.chmod(pw_file, 0o600)
+            print("[oniondrop-wrapper] generated the first admin password (stored in " + pw_file + ", mode 600; change it after first login)", file=sys.stderr)
+        if settings is None:
+            settings = {}
+        lang = settings.get("default_language")
+        if lang not in ("en", "de", "es", "it", "fr", "zh", "ja", "ru"):
+            lang = "en"
+        settings.update({
+            "version": 1,
+            "configured": True,
+            "auth_enabled": True,
+            "username": "admin",
+            "password_hash": generate_password_hash(pw),
+            "default_language": lang,
+            "session_secret": settings.get("session_secret") or secrets.token_urlsafe(48),
+        })
+        tmp_path = settings_path + ".tmp"
+        with open(tmp_path, "w", encoding="utf-8") as fh:
+            json.dump(settings, fh, indent=2, ensure_ascii=False)
+            fh.write("\n")
+            fh.flush()
+            os.fsync(fh.fileno())
+        os.replace(tmp_path, settings_path)
+        os.chmod(settings_path, 0o600)
+        print("[oniondrop-wrapper] stored the admin password hash in settings.json", file=sys.stderr)
+        '
+        {
+          echo "DATA_DIR=$EFF_DATA_DIR"
+          echo "ADMIN_PASSWORD_FILE=$EFF_DATA_DIR/.admin-password"
+          echo "SETTINGS_FILE=$EFF_DATA_DIR/settings.json"
+        } > /tmp/oniondrop-dirs
+        # The stock entrypoint resolves its working directory
+        # from the process cwd, but a chroot lands in / so cd
+        # explicitly (no-op in the container, required in
+        # chroot).
+        cd /app
+        exec /usr/bin/tini -- /usr/local/bin/oniondrop-entrypoint
+        # WRAPPER-END
+    # Healthcheck: the same app probe the image ships
+    # (python urllib GET /api/health). GET /api/health needs
+    # no auth and no DB check. NOT a --version probe. The
+    # compose repeats it because verify requires a
+    # healthcheck: key in the compose; the image healthcheck
+    # alone does not satisfy the F2/F7 gate. The probe
+    # hardcodes port 8080: the package port is always 8080
+    # (ONIONDROP_TEST_PORT is harness-only; Phase G runs the
+    # equivalent probe against the test port manually).
+    healthcheck:
+      test: ["CMD-SHELL", "python -c \"import urllib.request; urllib.request.urlopen('http://127.0.0.1:8080/api/health', timeout=3)\" || exit 1"]
+      interval: 30s
+      timeout: 5s
+      retries: 5
+      start_period: 25s
+
+x-app-meta:
+  web:
+    port: 19767
+    protocol: http
